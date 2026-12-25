@@ -120,24 +120,28 @@ function createDemoSupabaseMock() {
     if (table === 'aparelhos') saveLocal('logicore_demo_aparelhos_contados', rows);
   };
 
-  const makeBuilder = (table, initialOp = 'select', payload = null) => {
+  const makeBuilder = (table) => {
     const filters = [];
-    const builder = {
-      select() { return builder; },
-      eq(col, val) { filters.push((r) => r[col] === val); return builder; },
-      order() { return builder; },
-      limit() { return builder; },
-      maybeSingle() {
-        const rows = getTable(table).filter((r) => filters.every((f) => f(r)));
-        return Promise.resolve({ data: rows[0] || null, error: null });
-      },
-      single() {
-        const rows = getTable(table).filter((r) => filters.every((f) => f(r)));
-        return Promise.resolve({ data: rows[0] || payload || null, error: null });
-      },
-      insert(items) {
-        const list = Array.isArray(items) ? items : [items];
-        const curr = getTable(table);
+    let mode = 'select'; // 'select' | 'insert' | 'upsert' | 'update' | 'delete'
+    let opPayload = null;
+    let maxRows = null;
+
+    const matchOrExpr = (row, expr) => {
+      return String(expr)
+        .split(',')
+        .some((part) => {
+          const m = part.trim().match(/^([^.]+)\.eq\.(.+)$/);
+          if (m) return String(row[m[1]] ?? '').toLowerCase() === String(m[2]).toLowerCase();
+          return false;
+        });
+    };
+
+    const execute = () => {
+      const curr = getTable(table);
+      const matches = (r) => filters.every((f) => f(r));
+
+      if (mode === 'insert') {
+        const list = Array.isArray(opPayload) ? opPayload : [opPayload];
         const inserted = list.map((it) => ({
           id: it.id || `demo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           criado_em: new Date().toISOString(),
@@ -145,53 +149,83 @@ function createDemoSupabaseMock() {
           ...it
         }));
         setTable(table, [...inserted, ...curr]);
-        return {
-          select: () => ({
-            single: () => Promise.resolve({ data: inserted[0], error: null })
-          }),
-          then: (res) => res({ data: inserted, error: null })
-        };
-      },
-      upsert(items) {
-        const list = Array.isArray(items) ? items : [items];
+        return { data: inserted, error: null };
+      }
+
+      if (mode === 'upsert') {
+        const list = Array.isArray(opPayload) ? opPayload : [opPayload];
         if (table === 'aparelhos') {
-          const curr = getTable(table);
           const map = new Map(curr.map((r) => [r.etiqueta, r]));
           list.forEach((it) => map.set(it.etiqueta, { ...it, updated_at: new Date().toISOString() }));
           setTable(table, Array.from(map.values()));
         }
-        return Promise.resolve({ data: list, error: null });
-      },
-      update(patch) {
-        const uBuilder = {
-          eq(col, val) {
-            const curr = getTable(table);
-            const next = curr.map((r) => (r[col] === val ? { ...r, ...patch } : r));
-            setTable(table, next);
-            const updated = next.find((r) => r[col] === val) || null;
-            return {
-              select: () => ({ single: () => Promise.resolve({ data: updated, error: null }) }),
-              then: (res) => res({ data: updated, error: null })
-            };
-          }
-        };
-        return uBuilder;
-      },
-      delete() {
-        return {
-          eq(col, val) {
-            const curr = getTable(table);
-            setTable(table, curr.filter((r) => r[col] !== val));
-            return Promise.resolve({ data: null, error: null });
-          }
-        };
-      },
-      then(resolve) {
-        const rows = getTable(table).filter((r) => filters.every((f) => f(r)));
-        return Promise.resolve({ data: rows, error: null }).then(resolve);
-      },
-      catch() {
+        return { data: list, error: null };
+      }
+
+      if (mode === 'update') {
+        const next = curr.map((r) => (matches(r) ? { ...r, ...opPayload } : r));
+        setTable(table, next);
+        const updatedRows = next.filter(matches);
+        return { data: updatedRows, error: null };
+      }
+
+      if (mode === 'delete') {
+        setTable(table, curr.filter((r) => !matches(r)));
+        return { data: null, error: null };
+      }
+
+      let rows = curr.filter(matches);
+      if (typeof maxRows === 'number') rows = rows.slice(0, maxRows);
+      return { data: rows, error: null };
+    };
+
+    const builder = {
+      select() { return builder; },
+      insert(items) { mode = 'insert'; opPayload = items; return builder; },
+      upsert(items) { mode = 'upsert'; opPayload = items; return builder; },
+      update(patch) { mode = 'update'; opPayload = patch; return builder; },
+      delete() { mode = 'delete'; return builder; },
+      eq(col, val) { filters.push((r) => r[col] === val); return builder; },
+      neq(col, val) { filters.push((r) => r[col] !== val); return builder; },
+      gt(col, val) { filters.push((r) => Number(r[col] ?? 0) > Number(val)); return builder; },
+      gte(col, val) { filters.push((r) => Number(r[col] ?? 0) >= Number(val)); return builder; },
+      lt(col, val) { filters.push((r) => Number(r[col] ?? 0) < Number(val)); return builder; },
+      lte(col, val) { filters.push((r) => Number(r[col] ?? 0) <= Number(val)); return builder; },
+      in(col, vals) { filters.push((r) => Array.isArray(vals) && vals.includes(r[col])); return builder; },
+      is(col, val) { filters.push((r) => (val === null ? r[col] == null : r[col] === val)); return builder; },
+      ilike(col, pat) {
+        const needle = String(pat || '').replace(/%/g, '').toLowerCase();
+        filters.push((r) => String(r[col] ?? '').toLowerCase().includes(needle));
         return builder;
+      },
+      like(col, pat) { return builder.ilike(col, pat); },
+      or(expr) { filters.push((r) => matchOrExpr(r, expr)); return builder; },
+      not() { return builder; },
+      match(obj) {
+        Object.entries(obj || {}).forEach(([k, v]) => filters.push((r) => r[k] === v));
+        return builder;
+      },
+      order() { return builder; },
+      limit(n) { maxRows = n; return builder; },
+      range() { return builder; },
+      maybeSingle() {
+        const res = execute();
+        const row = Array.isArray(res.data) ? (res.data[0] || null) : res.data;
+        return Promise.resolve({ data: row, error: null });
+      },
+      single() {
+        const res = execute();
+        const row = Array.isArray(res.data) ? (res.data[0] || null) : res.data;
+        return Promise.resolve({ data: row, error: null });
+      },
+      then(resolve, reject) {
+        return Promise.resolve(execute()).then(resolve, reject);
+      },
+      catch(reject) {
+        return Promise.resolve(execute()).catch(reject);
+      },
+      finally(cb) {
+        return Promise.resolve(execute()).finally(cb);
       }
     };
     return builder;

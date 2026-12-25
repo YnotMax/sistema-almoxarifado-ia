@@ -453,9 +453,9 @@ export const SettingsModal = ({ isOpen, onClose }) => {
                   O sistema está 100% conectado ao PostgreSQL nuvem do Supabase. A antiga integração com planilhas Google Sheets foi descontinuada para garantir máxima velocidade sem travamentos.
                 </p>
                 <div style={{ marginTop: '8px', fontSize: '0.72rem', color: '#64748B', display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                  <span>• Projeto: almoxarifado-demo's Project</span>
-                  <span>• Carga: 21.848 saldos de todas as filiais CIS</span>
-                  <span>• Materiais: 11.944 registros do Bimer</span>
+                  <span>• Modo: Demo Interativa Sintética (ou Supabase próprio via .env)</span>
+                  <span>• Ativos sintéticos: 90 equipamentos com auditoria Verde/Vermelho/Amarelo</span>
+                  <span>• Materiais sintéticos: 297 itens de climatização, ferramentas e EPIs</span>
                 </div>
               </div>
 
